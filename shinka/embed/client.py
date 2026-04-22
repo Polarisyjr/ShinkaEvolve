@@ -1,15 +1,13 @@
 from dataclasses import dataclass
 import os
+import re
 from typing import Any, Optional, Tuple
+from urllib.parse import urlparse
 
 from google import genai
 import openai
 
 from shinka.env import load_shinka_dotenv
-from shinka.local_openai_config import (
-    parse_local_openai_model,
-    resolve_local_openai_api_key,
-)
 
 from .providers.pricing import get_provider
 
@@ -17,6 +15,9 @@ load_shinka_dotenv()
 
 TIMEOUT = 600
 _OPENROUTER_PREFIX = "openrouter/"
+_LOCAL_MODEL_PATTERN = re.compile(
+    r"^local/(?P<model>[^@]+)@(?P<url>https?://.+)$"
+)
 
 
 @dataclass(frozen=True)
@@ -25,7 +26,6 @@ class ResolvedEmbeddingModel:
     api_model_name: str
     provider: str
     base_url: Optional[str] = None
-    api_key_env_name: Optional[str] = None
 
 
 def resolve_embedding_backend(model_name: str) -> ResolvedEmbeddingModel:
@@ -37,14 +37,12 @@ def resolve_embedding_backend(model_name: str) -> ResolvedEmbeddingModel:
             original_model_name=model_name,
             api_model_name=api_model_name,
             provider=provider,
-            base_url=None,
         )
     if provider is not None:
         return ResolvedEmbeddingModel(
             original_model_name=model_name,
             api_model_name=model_name,
             provider=provider,
-            base_url=None,
         )
     if model_name.startswith(_OPENROUTER_PREFIX):
         api_model_name = model_name.split(_OPENROUTER_PREFIX, 1)[-1]
@@ -56,24 +54,24 @@ def resolve_embedding_backend(model_name: str) -> ResolvedEmbeddingModel:
             original_model_name=model_name,
             api_model_name=api_model_name,
             provider="openrouter",
-            base_url=None,
         )
-
-    local_match = parse_local_openai_model(model_name)
+    local_match = _LOCAL_MODEL_PATTERN.match(model_name)
     if local_match:
+        api_model_name = local_match.group("model")
+        base_url = local_match.group("url")
+        parsed = urlparse(base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(
+                f"Invalid local embedding URL '{base_url}'. "
+                "Expected http(s)://host[:port]/..."
+            )
         return ResolvedEmbeddingModel(
             original_model_name=model_name,
-            api_model_name=local_match.api_model_name,
+            api_model_name=api_model_name,
             provider="local_openai",
-            base_url=local_match.base_url,
-            api_key_env_name=local_match.api_key_env_name,
+            base_url=base_url,
         )
-
-    raise ValueError(
-        f"Embedding model {model_name} not supported. "
-        "Use a known pricing.csv model, 'openrouter/<model>', "
-        "or 'local/<model>@http(s)://host[:port]/v1'."
-    )
+    raise ValueError(f"Embedding model {model_name} not supported.")
 
 
 def get_client_embed(model_name: str) -> Tuple[Any, str]:
@@ -100,7 +98,7 @@ def get_client_embed(model_name: str) -> Tuple[Any, str]:
         )
     elif provider == "local_openai":
         client = openai.OpenAI(
-            api_key=resolve_local_openai_api_key(resolved.api_key_env_name),
+            api_key=os.getenv("LOCAL_OPENAI_API_KEY", "local"),
             base_url=resolved.base_url,
             timeout=TIMEOUT,
         )
@@ -134,7 +132,7 @@ def get_async_client_embed(model_name: str) -> Tuple[Any, str]:
         )
     elif provider == "local_openai":
         client = openai.AsyncOpenAI(
-            api_key=resolve_local_openai_api_key(resolved.api_key_env_name),
+            api_key=os.getenv("LOCAL_OPENAI_API_KEY", "local"),
             base_url=resolved.base_url,
             timeout=TIMEOUT,
         )

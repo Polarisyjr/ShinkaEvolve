@@ -39,12 +39,14 @@ class AsyncNoveltyJudge:
         SQLite threading issues.
         """
         try:
-            # Check basic conditions without database access
-            if not code_embedding or current_gen == 0 or not parent_program:
+            if current_gen == 0 or not parent_program:
                 return False
 
-            # Check if parent program has island information and islands are initialized
-            # This needs to be done in main thread due to SQLite threading restrictions
+            # LLM-only fallback: embedding unavailable but novelty LLM is configured.
+            if not code_embedding:
+                return self.async_llm_client is not None
+
+            # Embedding path: require island manager initialization.
             if (
                 parent_program.island_idx is not None
                 and hasattr(db, "island_manager")
@@ -86,6 +88,12 @@ class AsyncNoveltyJudge:
         }
 
         try:
+            # LLM-only branch: no embedding, judge via LLM against parent + siblings.
+            if not code_embedding:
+                return await self._assess_novelty_llm_only_async(
+                    exec_fname, parent_program, db, novelty_metadata
+                )
+
             # Compute similarities with programs in island (same as sync version)
             if parent_program.island_idx is None:
                 return True, novelty_metadata
@@ -183,6 +191,92 @@ class AsyncNoveltyJudge:
         except Exception as e:
             logger.error(f"Error in async novelty assessment: {e}")
             return True, {"novelty_checks_performed": 0, "novelty_total_cost": 0.0}
+
+    async def _assess_novelty_llm_only_async(
+        self,
+        exec_fname: str,
+        parent_program: Program,
+        db,
+        novelty_metadata: Dict[str, Any],
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """No-embedding fallback: judge novelty via LLM against parent + siblings."""
+        if self.async_llm_client is None:
+            return True, novelty_metadata
+
+        loop = asyncio.get_event_loop()
+        proposed_code = await loop.run_in_executor(
+            None, self._read_code_file, exec_fname
+        )
+        if not proposed_code:
+            return True, novelty_metadata
+
+        siblings: List[Program] = []
+        try:
+            siblings = await loop.run_in_executor(
+                None, db.get_real_siblings_thread_safe, parent_program.id, 2
+            )
+        except Exception as e:
+            logger.warning(f"Error fetching real siblings (async): {e}")
+
+        is_novel, explanation, cost = await self._check_llm_novelty_multi_async(
+            proposed_code, parent_program, siblings
+        )
+        novelty_metadata["novelty_checks_performed"] = 1
+        novelty_metadata["novelty_total_cost"] = cost
+        novelty_metadata["novelty_explanation"] = explanation
+
+        verdict = "Accepting" if is_novel else "Rejecting"
+        logger.info(
+            f"NOVELTY CHECK (LLM-only, {len(siblings)} sibling(s)): {verdict} "
+            f"(cost: {cost:.4f})."
+        )
+        return is_novel, novelty_metadata
+
+    async def _check_llm_novelty_multi_async(
+        self,
+        proposed_code: str,
+        parent_program: Program,
+        siblings: List[Program],
+    ) -> Tuple[bool, str, float]:
+        """Async multi-target LLM novelty check."""
+        if not self.async_llm_client:
+            return True, "No novelty LLM configured", 0.0
+
+        from ..prompts import NOVELTY_SYSTEM_MSG, NOVELTY_MULTI_USER_MSG
+
+        blocks = [
+            f"**EXISTING CODE 1 (parent):**\n```{self.sync_judge.language}\n"
+            f"{parent_program.code}\n```"
+        ]
+        for i, sib in enumerate(siblings, start=2):
+            blocks.append(
+                f"**EXISTING CODE {i} (sibling):**\n```{self.sync_judge.language}\n"
+                f"{sib.code}\n```"
+            )
+        existing_blocks = "\n\n".join(blocks)
+
+        user_msg = NOVELTY_MULTI_USER_MSG.format(
+            language=self.sync_judge.language,
+            proposed_code=proposed_code,
+            existing_blocks=existing_blocks,
+        )
+
+        try:
+            response = await self.async_llm_client.query(
+                msg=user_msg,
+                system_msg=NOVELTY_SYSTEM_MSG,
+            )
+            if response is None or response.content is None:
+                return True, "LLM response was empty", 0.0
+            content = response.content.strip()
+            api_cost = response.cost or 0.0
+            is_novel = content.upper().startswith(
+                "NOVEL"
+            ) or content.upper().startswith("**NOVEL**")
+            return is_novel, content, api_cost
+        except Exception as e:
+            logger.error(f"Error in async multi-target novelty LLM check: {e}")
+            return True, f"Error in novelty check: {e}", 0.0
 
     async def _check_llm_novelty_async(
         self, proposed_code: str, most_similar_program: Program

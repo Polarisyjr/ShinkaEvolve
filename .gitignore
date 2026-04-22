@@ -4,9 +4,6 @@ __pycache__/
 *$py.class
 .DS_Store
 results/
-results*
-shinka_scale*
-!examples/circle_packing/shinka_scale*.yaml
 examples/mnist_train/
 
 # C extensions
@@ -195,6 +192,3 @@ cython_debug/
 # Local editor metadata
 .idea/
 .vscode/
-
-# Local browser automation state
-.playwright-cli/

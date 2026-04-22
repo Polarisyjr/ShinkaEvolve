@@ -30,7 +30,11 @@ from .prompts_meta import (
     META_STEP3_SYSTEM_MSG,
     META_STEP3_USER_MSG,
 )
-from .prompts_novelty import NOVELTY_SYSTEM_MSG, NOVELTY_USER_MSG
+from .prompts_novelty import (
+    NOVELTY_SYSTEM_MSG,
+    NOVELTY_USER_MSG,
+    NOVELTY_MULTI_USER_MSG,
+)
 from .prompts_prompt_evo import (
     PROMPT_EVO_DIFF_SYSTEM,
     PROMPT_EVO_DIFF_USER,
@@ -72,6 +76,7 @@ __all__ = [
     "META_STEP3_USER_MSG",
     "NOVELTY_SYSTEM_MSG",
     "NOVELTY_USER_MSG",
+    "NOVELTY_MULTI_USER_MSG",
     # Prompt evolution prompts
     "PROMPT_EVO_DIFF_SYSTEM",
     "PROMPT_EVO_DIFF_USER",

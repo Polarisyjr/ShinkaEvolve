@@ -38,3 +38,15 @@ NOVELTY_USER_MSG = """Please analyze these two code snippets:
 ```
 
 Are these codes meaningfully different? Respond with NOVEL or NOT_NOVEL followed by your explanation."""
+
+
+NOVELTY_MULTI_USER_MSG = """Please analyze the proposed code against several existing programs (its parent and, optionally, some siblings that share the same parent).
+
+**PROPOSED CODE:**
+```{language}
+{proposed_code}
+```
+
+{existing_blocks}
+
+Is the proposed code meaningfully different from ALL of the existing programs above? If it is essentially the same as ANY of them (only trivial differences), respond NOT_NOVEL. Otherwise respond NOVEL. Provide a brief explanation referring to the specific existing program(s) it most resembles (if any)."""

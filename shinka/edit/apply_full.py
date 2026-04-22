@@ -52,6 +52,29 @@ def apply_full_patch(
         ):
             break
 
+    # Fallback: some LLMs (Qwen3 family) often drop the ```python fence and
+    # emit code directly inside <CODE>...</CODE>. Accept that shape too.
+    if (
+        extracted_code is None
+        or isinstance(extracted_code, dict)
+        or extracted_code == "none"
+    ):
+        fallback = extract_between(patch_str, "<CODE>", "</CODE>", False)
+        if (
+            fallback is not None
+            and not isinstance(fallback, dict)
+            and fallback != "none"
+        ):
+            extracted_code = str(fallback).strip()
+            # Strip an inner ``` fence if present (e.g. "```\n...\n```").
+            if extracted_code.startswith("```"):
+                # Remove first fence line
+                first_nl = extracted_code.find("\n")
+                if first_nl != -1:
+                    extracted_code = extracted_code[first_nl + 1:]
+            if extracted_code.endswith("```"):
+                extracted_code = extracted_code[: -3].rstrip()
+
     # Handle the case where extract_between returns None, dict, or "none"
     if (
         extracted_code is None

@@ -3,7 +3,11 @@ import logging
 from pathlib import Path
 from shinka.database import Program
 from shinka.llm import LLMClient
-from shinka.prompts import NOVELTY_SYSTEM_MSG, NOVELTY_USER_MSG
+from shinka.prompts import (
+    NOVELTY_SYSTEM_MSG,
+    NOVELTY_USER_MSG,
+    NOVELTY_MULTI_USER_MSG,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,10 +46,15 @@ class NoveltyJudge:
         Returns:
             Boolean indicating if novelty check should be performed
         """
-        if not code_embedding or generation == 0 or not parent_program:
+        if generation == 0 or not parent_program:
             return False
 
-        # Check if parent program has island information and islands are initialized
+        # LLM-only fallback: no embedding but a novelty LLM is configured.
+        # We'll compare against parent (+ real siblings) instead of embedding similarity.
+        if not code_embedding:
+            return self.novelty_llm_client is not None
+
+        # Embedding-based path: require island information and initialization
         if (
             parent_program.island_idx is not None
             and hasattr(database, "island_manager")
@@ -83,6 +92,13 @@ class NoveltyJudge:
             "max_similarity": 0.0,
             "similarity_scores": [],
         }
+
+        # LLM-only branch (no embedding configured / available):
+        # compare proposed code against parent + up to 2 real siblings in one LLM call.
+        if not code_embedding:
+            return self._assess_novelty_llm_only(
+                exec_fname, parent_program, database, novelty_metadata
+            )
 
         for attempt in range(self.max_novelty_attempts):
             # Compute similarities with programs in island
@@ -170,6 +186,90 @@ class NoveltyJudge:
             "rejecting program."
         )
         return False, novelty_metadata
+
+    def _assess_novelty_llm_only(
+        self,
+        exec_fname: str,
+        parent_program: Program,
+        database,
+        novelty_metadata: dict,
+    ) -> Tuple[bool, dict]:
+        """No-embedding fallback: judge novelty via LLM against parent + siblings."""
+        if self.novelty_llm_client is None:
+            # Nothing to judge with; accept to preserve previous behavior.
+            return True, novelty_metadata
+
+        try:
+            proposed_code = Path(exec_fname).read_text(encoding="utf-8")
+        except Exception as e:
+            logger.warning(f"Error reading code for LLM-only novelty check: {e}")
+            return True, novelty_metadata
+
+        siblings: List[Program] = []
+        try:
+            siblings = database.get_real_siblings(parent_program.id, k=2)
+        except Exception as e:
+            logger.warning(f"Error fetching real siblings: {e}")
+
+        is_novel, explanation, cost = self.check_llm_novelty_multi(
+            proposed_code, parent_program, siblings
+        )
+        novelty_metadata["novelty_checks_performed"] = 1
+        novelty_metadata["novelty_total_cost"] = cost
+        novelty_metadata["novelty_explanation"] = explanation
+
+        verdict = "Accepting" if is_novel else "Rejecting"
+        logger.info(
+            f"NOVELTY CHECK (LLM-only, {len(siblings)} sibling(s)): {verdict} "
+            f"(cost: {cost:.4f})."
+        )
+        return is_novel, novelty_metadata
+
+    def check_llm_novelty_multi(
+        self,
+        proposed_code: str,
+        parent_program: Program,
+        siblings: List[Program],
+    ) -> Tuple[bool, str, float]:
+        """Judge novelty in one LLM call against parent + siblings."""
+        if not self.novelty_llm_client:
+            return True, "No novelty LLM configured", 0.0
+
+        blocks = [
+            f"**EXISTING CODE 1 (parent):**\n```{self.language}\n"
+            f"{parent_program.code}\n```"
+        ]
+        for i, sib in enumerate(siblings, start=2):
+            blocks.append(
+                f"**EXISTING CODE {i} (sibling):**\n```{self.language}\n"
+                f"{sib.code}\n```"
+            )
+        existing_blocks = "\n\n".join(blocks)
+
+        user_msg = NOVELTY_MULTI_USER_MSG.format(
+            language=self.language,
+            proposed_code=proposed_code,
+            existing_blocks=existing_blocks,
+        )
+
+        try:
+            response = self.novelty_llm_client.query(
+                msg=user_msg,
+                system_msg=NOVELTY_SYSTEM_MSG,
+                llm_kwargs=self.novelty_llm_client.get_kwargs(),
+            )
+            if response is None or response.content is None:
+                logger.warning("Novelty LLM returned empty response")
+                return True, "LLM response was empty", 0.0
+            content = response.content.strip()
+            api_cost = response.cost or 0.0
+            is_novel = content.upper().startswith(
+                "NOVEL"
+            ) or content.upper().startswith("**NOVEL**")
+            return is_novel, content, api_cost
+        except Exception as e:
+            logger.error(f"Error in multi-target novelty LLM check: {e}")
+            return True, f"Error in novelty check: {e}", 0.0
 
     def check_llm_novelty(
         self, proposed_code: str, most_similar_program: Program

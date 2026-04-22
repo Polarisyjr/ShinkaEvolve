@@ -278,8 +278,15 @@ class LLMClient:
                 reasoning_efforts=self.reasoning_efforts,
                 model_sample_probs=posterior,
             )
+            # Drop pre-sampling list-valued keys that callers sometimes pass through
+            # (e.g. yaml's "temperatures: [0.7]"); sampled_kwargs already carries the
+            # post-sampling singular equivalents.
+            user_kwargs = {
+                k: v for k, v in llm_kwargs.items()
+                if k not in ("temperatures", "reasoning_efforts")
+            }
             # Merge: provided kwargs override sampled ones, but add model_name
-            llm_kwargs = {**sampled_kwargs, **llm_kwargs}
+            llm_kwargs = {**sampled_kwargs, **user_kwargs}
         if self.verbose:
             kwargs_str = [str(v) for v in llm_kwargs.values()]
             logger.info(f"==> QUERYING: {kwargs_str}")
@@ -550,8 +557,15 @@ class AsyncLLMClient:
                 reasoning_efforts=self.reasoning_efforts,
                 model_sample_probs=posterior,
             )
+            # Drop pre-sampling list-valued keys that callers sometimes pass through
+            # (e.g. yaml's "temperatures: [0.7]"); sampled_kwargs already carries the
+            # post-sampling singular equivalents.
+            user_kwargs = {
+                k: v for k, v in llm_kwargs.items()
+                if k not in ("temperatures", "reasoning_efforts")
+            }
             # Merge: provided kwargs override sampled ones, but add model_name
-            llm_kwargs = {**sampled_kwargs, **llm_kwargs}
+            llm_kwargs = {**sampled_kwargs, **user_kwargs}
         if self.verbose:
             kwargs_str = [str(v) for v in llm_kwargs.values()]
             logger.info(f"==> QUERYING: {kwargs_str}")
